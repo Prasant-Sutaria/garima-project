@@ -3,6 +3,7 @@ name: backend
 services:
   postgres:
     image: postgres:latest
+    
     environment:
       POSTGRES_DB: ${POSTGRES_DB:-usage}
       POSTGRES_USER: ${POSTGRES_USER:-usage_api}
@@ -10,7 +11,7 @@ services:
     ports:
       - "${POSTGRES_HOST_PORT:-5432}:5432"
     volumes:
-      - postgres_data:/var/lib/postgresql/data
+      - postgres_data:/var/lib/postgresql
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-usage_api} -d ${POSTGRES_DB:-usage}"]
       interval: 5s
