@@ -31,6 +31,9 @@ dev = [
 [tool.setuptools.packages.find]
 where = ["src"]
 
+[tool.setuptools.package-data]
+model_component = ["config/*.json"]
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 

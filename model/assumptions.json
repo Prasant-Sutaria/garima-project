@@ -25,7 +25,7 @@
   "ethics": "Confirm with the committee that synthetic data without real persons needs no approval. Keep the generator code and this file with the thesis.",
   "addiction_definition": {
     "categories": "gaming, binge_watching, gambling, stock_market, e_shopping, doom_scrolling, social_media, online_dating",
-    "source": "config/app_categories.json. Each app is mapped to one category from its Digital Wellbeing package name. Unmapped apps fall into 'other' and are not an addiction category.",
+    "source": "src/model_component/config/app_categories.json. Each app is mapped to one category from its Digital Wellbeing package name. Unmapped apps fall into 'other' and are not an addiction category.",
     "thresholds_minutes_per_day": {
       "gaming": 90,
       "binge_watching": 120,

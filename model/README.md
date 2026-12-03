@@ -2,7 +2,7 @@
 
 This Python component is an **academic, synthetic-only pipeline validation**. It generates 300 synthetic participants with two 14-day periods, builds participant-period features from app-category usage, compares logistic regression with LightGBM, and reports grouped cross-validation and a later-cohort time hold-out. It is not a diagnostic tool, does not use real participant data, and its score and label must not be interpreted as clinical risk or a validated questionnaire result.
 
-Addiction is defined by eight app categories: gaming, binge watching, gambling, stock market, e-shopping, doom scrolling, social media and online dating. Age, gender and profession are not used. The categories, per-category thresholds and package mapping are in [config/app_categories.json](./config/app_categories.json). The assumptions and planted label rule are recorded in [assumptions.json](./assumptions.json). The generated `synthetic_questionnaire_score` is a noisy rule-based proxy, not a real questionnaire. Because the label is deliberately derived from usage features, model performance only confirms that the implementation can recover a planted relationship; it does not demonstrate predictive validity or effectiveness.
+Addiction is defined by eight app categories: gaming, binge watching, gambling, stock market, e-shopping, doom scrolling, social media and online dating. Age, gender and profession are not used. The categories, per-category thresholds and package mapping are in [config/app_categories.json](./src/model_component/config/app_categories.json), packaged with the Python module so installed/container jobs use the same configuration. The assumptions and planted label rule are recorded in [assumptions.json](./assumptions.json). The generated `synthetic_questionnaire_score` is a noisy rule-based proxy, not a real questionnaire. Because the label is deliberately derived from usage features, model performance only confirms that the implementation can recover a planted relationship; it does not demonstrate predictive validity or effectiveness.
 
 ## Requirements and local validation
 
@@ -94,16 +94,25 @@ Local run without a database (requires `pip install -e ".[dev]"`). This reads th
 
 Without `--synthetic-csv`, the job reads the `synthetic` schema and needs the `MODEL_DB_*` variables, including `MODEL_DB_PASSWORD`.
 
-The root `docker compose up --build -d` also generates and serves a synthetic-only dashboard at `http://localhost:8091`. The generation job reads the committed CSVs without a database and must complete successfully before the dashboard starts. Set `SYNTHETIC_DASHBOARD_HOST_PORT` to change the host port. To regenerate the dashboard after changing the CSVs, run `docker compose up --build -d --force-recreate synthetic-dashboard-job synthetic-dashboard`. Charts require internet access for Chart.js.
+The local Python HTTP server used during development on port 8091 is separate from the Docker dashboard on port 8090. Its generated files are ignored artifacts; committing Python changes does not update the HTML saved in Docker's `pattern_output` volume.
 
-Container run (the `model` profile keeps these services out of a plain `docker compose up`). Set `MODEL_DB_PASSWORD` in the root `.env` first. `model-job` runs `synthetic-loader` first, then writes the dashboard:
+Container run from the repository root (the `model` profile keeps these services out of a plain `docker compose up`). Configure the database reader credentials first. The dashboard waits for `model-job` to succeed; `model-job` runs `synthetic-loader` first:
 
 ```powershell
-docker compose --profile model up -d model-api
-curl.exe http://localhost:8000/api/v1/health
-docker compose --profile model run --rm model-job
-docker compose --profile model up -d pattern-dashboard
+docker compose --profile model up --build -d pattern-dashboard
 ```
+
+After pulling/committing model or CSV changes, explicitly regenerate the persisted output with the latest image:
+
+```powershell
+docker compose --profile model run --rm synthetic-loader
+if ($LASTEXITCODE -ne 0) { throw "Synthetic data load failed" }
+docker compose --profile model run --rm --no-deps --build model-job
+if ($LASTEXITCODE -ne 0) { throw "Dashboard generation failed" }
+docker compose --profile model up -d --no-deps pattern-dashboard
+```
+
+These commands replace generated output without deleting database volumes. Reload `http://localhost:8090` after the job succeeds. If generation fails, inspect the command output before restarting the dashboard; an already-running nginx container may still serve its previous files.
 
 The internal health API exposes no participant or scoring endpoints. Set `MODEL_API_HOST_PORT` to change its host port.
 

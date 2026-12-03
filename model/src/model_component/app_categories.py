@@ -13,7 +13,7 @@ from pathlib import Path
 
 import pandas as pd
 
-CONFIG_PATH = Path(__file__).resolve().parents[2] / "config" / "app_categories.json"
+CONFIG_PATH = Path(__file__).resolve().parent / "config" / "app_categories.json"
 OTHER = "other"
 NO_ADDICTION = "none"
 

@@ -97,10 +97,13 @@ services:
     volumes:
       - pattern_output:/output
 
-  # Serves the dashboard written by model-job. Starts without the job having run.
+  # Serve the dashboard only after the generation job succeeds.
   pattern-dashboard:
     image: nginx:1.27-alpine
     profiles: ["model"]
+    depends_on:
+      model-job:
+        condition: service_completed_successfully
     volumes:
       - pattern_output:/usr/share/nginx/html:ro
     ports:
