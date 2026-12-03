@@ -1,21 +1,17 @@
 import sqlite3
-from pathlib import Path
 
 import numpy as np
 import pandas as pd
 import pytest
 
 from model_component.daily_patterns import train_daily_pattern_model
-from model_component.hourly_synthetic import (
-    ADDICTION_LEVELS,
-    PROFESSIONS,
-    generate_hourly_usage,
-    read_csv,
-)
 from model_component.postgres_source import load_real_daily_usage, load_synthetic_hourly_usage
+from model_component.synthetic import DAYPARTS, SOURCE, generate_synthetic
 from model_component.time_of_day import learn_time_of_day_patterns
 
-COMMITTED_DATA = Path(__file__).resolve().parents[1] / "data" / "synthetic"
+
+def _synthetic_hourly(participants: int, seed: int) -> pd.DataFrame:
+    return generate_synthetic(participants=participants, seed=seed).hourly_usage.assign(source=SOURCE)
 
 
 def _real_daily(participants: int, days: int, seed: int = 1) -> pd.DataFrame:
@@ -91,119 +87,100 @@ def test_daily_model_learns_weekend_effect():
     assert 1.0 < result["weekend_minus_weekday_hours"] < 2.0
 
 
-def test_synthetic_usage_leans_to_night_and_differs_by_profession():
-    data = generate_hourly_usage(participants=120, days=14, seed=5)
-    hourly = data.hourly_usage.merge(data.participants[["synthetic_id", "profession"]])
-    late = hourly["hour"].isin([21, 22, 23, 0, 1, 2])
-    totals = hourly.groupby("profession")["screen_minutes"].sum()
-    night_share = hourly[late].groupby("profession")["screen_minutes"].sum() / totals
-    after_midnight = hourly[hourly["hour"].isin([0, 1, 2])]
-    late_night_share = after_midnight.groupby("profession")["screen_minutes"].sum() / totals
-
-    assert set(night_share.index) == set(PROFESSIONS)
-    assert (night_share > 0.35).all()
-    assert late_night_share["student"] > late_night_share.drop("student").max()
-    assert hourly["screen_minutes"].between(0, 60).all()
-
-
-def test_committed_synthetic_csvs_match_the_postgres_schema_rules():
-    data = read_csv(COMMITTED_DATA)
-    hourly = data.hourly_usage
-
-    assert len(data.participants) == 300
-    assert set(data.participants["profession"]) == set(PROFESSIONS)
-    assert set(data.participants["addiction_level"]) == set(ADDICTION_LEVELS)
-    assert len(hourly) == 300 * 28 * 24
-    assert not hourly.duplicated(["synthetic_id", "usage_date", "hour"]).any()
-    assert hourly["hour"].between(0, 23).all()
-    assert hourly["screen_minutes"].between(0, 60).all()
-    assert set(hourly["synthetic_id"]) <= set(data.participants["synthetic_id"])
-
-
 def test_synthetic_loader_reads_the_separate_schema():
-    data = generate_hourly_usage(participants=30, days=7, seed=2)
+    data = generate_synthetic(participants=30, seed=2)
     connection = sqlite3.connect(":memory:")
     connection.execute("ATTACH ':memory:' AS synthetic")
-    connection.execute(
-        "CREATE TABLE synthetic.participants (synthetic_id, profession, age_band, addiction_level)"
-    )
+    connection.execute("CREATE TABLE synthetic.participants (synthetic_id, enrollment_date)")
     connection.execute(
         "CREATE TABLE synthetic.hourly_usage "
-        "(synthetic_id, usage_date, hour, screen_minutes, unlock_count)"
+        "(synthetic_id, usage_date, hour, category, screen_minutes)"
     )
     connection.executemany(
-        "INSERT INTO synthetic.participants VALUES (?, ?, ?, ?)",
-        data.participants[["synthetic_id", "profession", "age_band", "addiction_level"]].itertuples(
-            index=False
-        ),
+        "INSERT INTO synthetic.participants VALUES (?, ?)",
+        data.participants[["synthetic_id", "enrollment_date"]].astype(str).itertuples(index=False),
     )
-    hourly = data.hourly_usage.assign(usage_date=data.hourly_usage["usage_date"].dt.date)
+    hourly = data.hourly_usage.assign(usage_date=data.hourly_usage["usage_date"].dt.date.astype(str))
     connection.executemany(
         "INSERT INTO synthetic.hourly_usage VALUES (?, ?, ?, ?, ?)",
-        hourly[["synthetic_id", "usage_date", "hour", "screen_minutes", "unlock_count"]]
-        .astype({"usage_date": str})
-        .itertuples(index=False),
+        hourly[["synthetic_id", "usage_date", "hour", "category", "screen_minutes"]].itertuples(
+            index=False
+        ),
     )
 
     loaded = load_synthetic_hourly_usage(connection)
 
     assert set(loaded.hourly_usage["source"]) == {"synthetic"}
-    assert len(loaded.hourly_usage) == 30 * 7 * 24
-    assert set(loaded.participants["profession"]) <= set(PROFESSIONS)
-    assert set(loaded.participants["addiction_level"]) <= set(ADDICTION_LEVELS)
+    assert loaded.hourly_usage["synthetic_id"].nunique() == 30
+    assert len(loaded.hourly_usage) == len(hourly)
 
 
-def test_time_of_day_reports_rising_usage_across_addiction_levels():
-    data = generate_hourly_usage(participants=300, days=14, seed=11)
+def test_time_of_day_reports_all_dayparts_and_addiction_types():
+    result = learn_time_of_day_patterns(_synthetic_hourly(participants=300, seed=11))
 
-    result = learn_time_of_day_patterns(data.hourly_usage, data.participants, seed=11)
-
-    levels = result["addiction_levels"]
-    assert [level["addiction_level"] for level in levels] == list(ADDICTION_LEVELS)
-    assert sum(level["participants"] for level in levels) == 300
-
-    def weekly(values):
-        return (5 * values["weekday"] + 2 * values["weekend"]) / 7
-
-    hours = [weekly(level["mean_daily_hours"]) for level in levels]
-    unlocks = [weekly(level["mean_daily_unlocks"]) for level in levels]
-    night = [
-        level["daypart_shares"]["night"] + level["daypart_shares"]["late_night"] for level in levels
-    ]
-    assert hours == sorted(hours) and unlocks == sorted(unlocks) and night == sorted(night)
-    late = [level["daypart_shares"]["late_night"] for level in levels]
-    assert late[2] - late[0] > 0.25  # high users keep scrolling well past midnight
-    pre_curve, high_curve = levels[0]["weekday_hourly_share"], levels[2]["weekday_hourly_share"]
-    assert sum(pre_curve[2:6]) < 0.03 < 0.2 < sum(high_curve[2:6])  # quiet vs active sleep hours
-    crosstab = result["profession_by_addiction_level"]
-    assert set(crosstab) == set(PROFESSIONS)
-    assert sum(sum(row.values()) for row in crosstab.values()) == 300
-    assert all("addiction_mix" in cluster for cluster in result["clusters"])
-
-    heatmaps = result["heatmaps"]
-    assert len(heatmaps["hour_by_weekday"]["values"]) == 7
-    by_level = heatmaps["hour_by_addiction_level"]
-    assert by_level["rows"] == list(ADDICTION_LEVELS)
-    assert by_level["values"][2][0] > by_level["values"][0][0]  # high > pre at midnight
-    assert set(heatmaps["hour_by_age_band"]["rows"]) == set(data.participants["age_band"])
-    matrix = heatmaps["profession_by_addiction_level"]
-    assert matrix["columns"] == list(ADDICTION_LEVELS)
-    assert all(row[0] is None or row[2] is None or row[2] > row[0] for row in matrix["values"])
-
-
-def test_time_of_day_learns_profession_rhythms_from_synthetic_rows():
-    data = generate_hourly_usage(participants=200, seed=7)
-
-    result = learn_time_of_day_patterns(data.hourly_usage, data.participants, seed=7)
-
-    classifier = result["profession_classifier"]
     assert result["status"] == "ok"
-    assert {p["profession"] for p in result["professions"]} == set(PROFESSIONS)
-    assert classifier["balanced_accuracy"] > 0.75
-    assert classifier["balanced_accuracy"] > classifier["majority_baseline_accuracy"] + 0.3
+    assert result["participants"] == 300
+    assert list(result["dayparts"]) == list(DAYPARTS)
+    shares = result["overall"]["daypart_shares"]
+    assert set(shares) == set(DAYPARTS)
+    assert sum(shares.values()) == pytest.approx(1.0)
+    assert result["overall"]["peak_daypart"] in DAYPARTS
+    assert "profession" not in result["method"]["addiction_types"]
+    assert sum(result["participants_by_primary_addiction_type"].values()) == 300
+
+
+def test_gaming_addiction_type_has_more_gaming_minutes_than_other_types():
+    by_type = learn_time_of_day_patterns(_synthetic_hourly(participants=300, seed=11))[
+        "by_primary_addiction_type"
+    ]
+
+    gaming = by_type["gaming"]
+    assert not gaming["suppressed"]
+    other_gaming = [
+        profile["category_minutes_per_day"]["gaming"]
+        for name, profile in by_type.items()
+        if name != "gaming" and not profile["suppressed"]
+    ]
+    assert gaming["category_minutes_per_day"]["gaming"] > max(other_gaming)
+
+
+def test_small_groups_are_suppressed_instead_of_reported():
+    hourly = _synthetic_hourly(participants=300, seed=4)
+    few = hourly[hourly["synthetic_id"].isin(sorted(hourly["synthetic_id"].unique())[:3])]
+
+    result = learn_time_of_day_patterns(few)
+
+    assert result["overall"]["suppressed"] is True
+    assert all(profile["suppressed"] for profile in result["by_primary_addiction_type"].values())
+    assert "daypart_shares" not in result["overall"]
 
 
 def test_time_of_day_rejects_real_rows():
-    hourly = generate_hourly_usage(participants=40, seed=3).hourly_usage.assign(source="real")
+    hourly = _synthetic_hourly(participants=40, seed=3).assign(source="real")
     with pytest.raises(ValueError, match="source=synthetic"):
         learn_time_of_day_patterns(hourly)
+
+
+def test_category_hourly_profiles_do_not_mix_other_app_usage():
+    rows = []
+    for participant in range(5):
+        for day in ("2026-01-05", "2026-01-06"):
+            rows.append(
+                {"synthetic_id": f"synthetic-{participant:06d}", "usage_date": day,
+                 "hour": 20, "category": "gaming", "screen_minutes": 60.0, "source": "synthetic"}
+            )
+        rows.append(
+            {"synthetic_id": f"synthetic-{participant:06d}", "usage_date": "2026-01-05",
+             "hour": 10, "category": "stock_market", "screen_minutes": 30.0, "source": "synthetic"}
+        )
+
+    overall = learn_time_of_day_patterns(pd.DataFrame(rows))["overall"]
+    categories = overall["category_hourly_minutes_per_day"]
+    assert categories["stock_market"] == [15.0 if hour == 10 else 0.0 for hour in range(24)]
+    assert categories["gaming"] == [60.0 if hour == 20 else 0.0 for hour in range(24)]
+    for category, minutes in categories.items():
+        assert sum(minutes) == pytest.approx(overall["category_minutes_per_day"][category])
+    for hour in range(24):
+        assert sum(minutes[hour] for minutes in categories.values()) == pytest.approx(
+            overall["hourly_minutes_per_day"][hour]
+        )

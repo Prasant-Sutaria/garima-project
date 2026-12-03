@@ -1,0 +1,60 @@
+{
+  "version": "app-categories-1.0.0",
+  "note": "Package lists are a starting point for Digital Wellbeing per-app data and must be reviewed. Empty lists mean no real package has been mapped yet; such apps fall into 'other'. Each category also has a synthetic package used only by the generator.",
+  "categories": {
+    "gaming": {
+      "label": "Gaming",
+      "threshold_minutes_per_day": 90,
+      "packages": ["com.king.candycrushsaga", "com.supercell.clashofclans", "com.tencent.ig"],
+      "synthetic_package": "synthetic.gaming.app"
+    },
+    "binge_watching": {
+      "label": "Binge watching",
+      "threshold_minutes_per_day": 120,
+      "packages": ["com.netflix.mediaclient", "com.disney.disneyplus", "com.amazon.avod.thirdpartyclient"],
+      "synthetic_package": "synthetic.binge_watching.app"
+    },
+    "gambling": {
+      "label": "Gambling",
+      "threshold_minutes_per_day": 30,
+      "packages": [],
+      "synthetic_package": "synthetic.gambling.app"
+    },
+    "stock_market": {
+      "label": "Stock market",
+      "threshold_minutes_per_day": 45,
+      "packages": [],
+      "synthetic_package": "synthetic.stock_market.app"
+    },
+    "e_shopping": {
+      "label": "E-shopping",
+      "threshold_minutes_per_day": 45,
+      "packages": ["com.amazon.mShop.android.shopping", "com.flipkart.android"],
+      "synthetic_package": "synthetic.e_shopping.app"
+    },
+    "doom_scrolling": {
+      "label": "Doom scrolling",
+      "threshold_minutes_per_day": 90,
+      "packages": ["com.zhiliaoapp.musically", "com.reddit.frontpage"],
+      "synthetic_package": "synthetic.doom_scrolling.app"
+    },
+    "social_media": {
+      "label": "Social media",
+      "threshold_minutes_per_day": 90,
+      "packages": ["com.instagram.android", "com.facebook.katana", "com.twitter.android", "com.snapchat.android"],
+      "synthetic_package": "synthetic.social_media.app"
+    },
+    "online_dating": {
+      "label": "Online dating",
+      "threshold_minutes_per_day": 45,
+      "packages": ["com.tinder", "com.bumble.app"],
+      "synthetic_package": "synthetic.online_dating.app"
+    },
+    "other": {
+      "label": "Other (not an addiction category)",
+      "threshold_minutes_per_day": null,
+      "packages": [],
+      "synthetic_package": "synthetic.other.app"
+    }
+  }
+}

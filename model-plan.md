@@ -1,7 +1,7 @@
 # Plan: digital-addiction risk model and remediation recommendations
 
 ## Problem
-Use collected usage data, plus age band, gender and interests, to (1) estimate each participant's risk of problematic phone use and (2) suggest remediation that helps them reduce it.
+Use collected usage data, plus declared interests, to (1) estimate each participant's risk of problematic phone use and (2) suggest remediation that helps them reduce it.
 
 ## Key risk: there is no ground-truth label
 "Digital addiction" is not a measured quantity in the usage data. Any model needs a label to learn from, so the label choice is the first decision.
@@ -19,7 +19,7 @@ Recommended: A as the target, B as a transparent baseline, C only for exploratio
 - **Main: gradient-boosted trees (LightGBM or XGBoost)** on tabular features. Strong on small-to-medium tabular data; SHAP gives per-person reasons.
 - Alternatives: random forest (similar results, less tuning), sequence models such as LSTM or transformer on daily time series (needs far more data than a study is likely to collect).
 
-Feature examples (from data-plan, to be confirmed): daily total, session count and length, night-time use share, pickup count, top-app share, weekday/weekend shift, trend over the last 14 days, age band, gender (see fairness), declared interests.
+Feature examples (from data-plan, to be confirmed): daily total, session count and length, night-time use share, pickup count, top-app share, weekday/weekend shift, trend over the last 14 days, per-category minutes (gaming, binge watching, gambling, stock market, e-shopping, doom scrolling, social media, online dating), declared interests. Age, gender and profession are not used as features.
 
 ## Technique: remediation recommendation
 - **Main: rule-based library, curated and clinician-reviewed.** Each risk driver (from SHAP) maps to a short list of interventions (e.g. night-time: wind-down schedule and app limits; high pickups: notification batching). Interest matching selects among the list (e.g. offer a sport or reading alternative to someone interested in gaming). Simple, explainable and safe.
@@ -27,13 +27,13 @@ Feature examples (from data-plan, to be confirmed): daily total, session count a
 - Collaborative filtering on intervention outcomes. Rejected for now: sparse data and cold start for new participants.
 
 ## Training procedure
-1. Build a feature table from the de-identified export (backend A7), one row per participant per period. Do not include `payload_enc` or registry fields other than the age band.
+1. Build a feature table from the de-identified export (backend A7), one row per participant per period. Do not include `payload_enc` or any registry fields.
 2. Split by participant, never by snapshot, to prevent leakage. Use grouped cross-validation, and keep a time-based hold-out for the final test.
 3. Handle class imbalance with class weights, and report PR-AUC rather than accuracy.
 4. Tune hyperparameters with nested cross-validation. Keep the hold-out untouched until the end.
 5. Check calibration (Brier score, reliability plot) so that "risk 0.7" means what it says.
 6. Explain each prediction with SHAP values and store the top three drivers with the score.
-7. Check performance by age band and gender. Report gaps and do not use gender as a feature unless the study needs it.
+7. Check performance by primary addiction type and by daypart of use. Report gaps between groups.
 8. Version each model (data cut, features, hyperparameters, metrics) and keep a record in the audit log.
 
 ## Serving and integration
@@ -67,7 +67,7 @@ Feature examples (from data-plan, to be confirmed): daily total, session count a
 - Delivery: separate Python/FastAPI model component and scheduled Python jobs; Spring Boot exposes the saved recommendations through an API that the app calls.
 
 ## Randomised pilot design
-- Random assignment at enrolment, stratified by age band and baseline risk tier, so the arms are balanced. The assignment is stored in the registry and is not visible to the app.
+- Random assignment at enrolment, stratified by baseline risk tier, so the arms are balanced. The assignment is stored in the registry and is not visible to the app.
 - Primary outcome: change in the questionnaire score from baseline to follow-up. Secondary: change in daily usage against the 14-day baseline, and engagement with suggestions.
 - Analysis: compare arms with a pre-registered model (for example, ANCOVA on follow-up score adjusted for baseline). Report effect size with a confidence interval.
 - Monitoring-only control still gets the usage dashboard, so both arms are treated equally except for the suggestions.
@@ -99,8 +99,8 @@ This section covers the FastAPI model component only. The nightly scoring and tr
 ## Synthetic data for validation (academic, decided)
 - Purpose: validate the pipeline and the model. Not used to tune remediation and not used to claim effectiveness.
 - No real participant data is used to set any parameter.
-- Size: 2000 synthetic participants, each with daily usage over the study period.
-- Label: a latent risk score built from documented rules (for example, higher night-time share and more pickups raise risk), plus noise. Each rule and its effect size is written in a generator assumptions file.
+- Size: 300 synthetic participants, each with hourly usage by app category over 28 days (two 14-day periods).
+- Label: a latent score built from documented rules (per-category minutes against category thresholds for gaming, binge watching, gambling, stock market, e-shopping, doom scrolling, social media and online dating), plus noise. Each rule and its effect size is written in a generator assumptions file.
 - Every synthetic record, file, model version and report carries `source = synthetic`. Synthetic and real data are never stored in the same tables.
 - Sensitivity checks: rerun with weaker and stronger planted effects. Report whether the conclusions hold across them.
 - Ethics: confirm with the committee that synthetic data without real persons needs no approval. Keep the generator code and assumptions with the thesis.

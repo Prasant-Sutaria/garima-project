@@ -1,4 +1,9 @@
-"""Feature extraction for the synthetic daily-snapshot format."""
+"""Feature extraction for the daily-snapshot format, using app categories.
+
+Each app package is mapped to a category (config/app_categories.json). Features are the mean daily
+minutes in each addiction category, how many categories reach their threshold, and the largest
+ratio of a category's minutes to its threshold. Age, gender and profession are not used.
+"""
 
 from __future__ import annotations
 
@@ -6,6 +11,12 @@ import json
 
 import numpy as np
 import pandas as pd
+
+from model_component.app_categories import (
+    addiction_categories,
+    category_for_package,
+    classify_addiction,
+)
 
 SOURCE = "synthetic"
 FORBIDDEN_COLUMNS = {"registration_id", "user_id", "payload_enc"}
@@ -18,8 +29,9 @@ NUMERIC_FEATURES = (
     "weekend_usage_shift",
     "usage_trend_per_day",
 )
-CATEGORICAL_FEATURES = ("age_band", "declared_interest")
-FEATURE_COLUMNS = (*NUMERIC_FEATURES, *CATEGORICAL_FEATURES)
+CATEGORY_FEATURES = tuple(f"mean_minutes_{name}" for name in addiction_categories())
+THRESHOLD_FEATURES = ("flagged_category_count", "max_threshold_ratio")
+FEATURE_COLUMNS = (*NUMERIC_FEATURES, *CATEGORY_FEATURES, *THRESHOLD_FEATURES)
 DRIVER_LABELS = {
     "mean_daily_screen_on_seconds": "average daily screen-on time",
     "mean_daily_unlock_count": "average daily unlock count",
@@ -28,8 +40,12 @@ DRIVER_LABELS = {
     "top_app_share": "share of foreground time in the most-used app",
     "weekend_usage_shift": "difference between weekend and weekday use",
     "usage_trend_per_day": "change in foreground use over the period",
-    "age_band": "age band",
-    "declared_interest": "declared interest",
+    **{
+        feature: f"average daily minutes in {name.replace('_', ' ')}"
+        for feature, name in zip(CATEGORY_FEATURES, addiction_categories(), strict=True)
+    },
+    "flagged_category_count": "number of addiction categories at or above threshold",
+    "max_threshold_ratio": "highest ratio of category minutes to its threshold",
 }
 
 
@@ -52,8 +68,6 @@ def build_feature_table(daily_usage: pd.DataFrame) -> pd.DataFrame:
         "period",
         "date",
         "enrollment_date",
-        "age_band",
-        "declared_interest",
         "screen_on_seconds",
         "unlock_count",
         "apps_json",
@@ -74,10 +88,9 @@ def build_feature_table(daily_usage: pd.DataFrame) -> pd.DataFrame:
     for (synthetic_id, period), group in data.groupby(
         ["synthetic_id", "period"], sort=True, observed=True
     ):
-        if group["age_band"].nunique() != 1 or group["declared_interest"].nunique() != 1:
-            raise ValueError("age_band and declared_interest must be constant per participant")
         days: list[dict[str, object]] = []
         app_totals: dict[str, int] = {}
+        category_seconds = dict.fromkeys(addiction_categories(), 0)
         total_launches = 0
         for row in group.sort_values("date").itertuples(index=False):
             try:
@@ -104,6 +117,9 @@ def build_feature_table(daily_usage: pd.DataFrame) -> pd.DataFrame:
                 app_totals[app["package_name"]] = (
                     app_totals.get(app["package_name"], 0) + seconds
                 )
+                category = category_for_package(app["package_name"])
+                if category in category_seconds:
+                    category_seconds[category] += seconds
             total_launches += day_launches
             days.append(
                 {
@@ -132,6 +148,7 @@ def build_feature_table(daily_usage: pd.DataFrame) -> pd.DataFrame:
             np.polyfit(day_positions, day_table["foreground_seconds"].to_numpy(), 1)[0]
         )
         total_foreground = int(day_table["foreground_seconds"].sum())
+        day_count = len(day_table)
         records.append(
             {
                 "source": SOURCE,
@@ -139,6 +156,10 @@ def build_feature_table(daily_usage: pd.DataFrame) -> pd.DataFrame:
                 "period": int(period),
                 "enrollment_date": group["enrollment_date"].iloc[0].date().isoformat(),
                 "period_end": day_table["date"].max().date().isoformat(),
+                **{
+                    f"mean_minutes_{name}": seconds / 60 / day_count
+                    for name, seconds in category_seconds.items()
+                },
                 "mean_daily_screen_on_seconds": float(day_table["screen_on_seconds"].mean()),
                 "mean_daily_unlock_count": float(day_table["unlock_count"].mean()),
                 "mean_daily_launch_count": float(day_table["launch_count"].mean()),
@@ -156,8 +177,13 @@ def build_feature_table(daily_usage: pd.DataFrame) -> pd.DataFrame:
                     else 0.0
                 ),
                 "usage_trend_per_day": trend_per_day,
-                "age_band": group["age_band"].iloc[0],
-                "declared_interest": group["declared_interest"].iloc[0],
             }
         )
-    return pd.DataFrame.from_records(records)
+    features = pd.DataFrame.from_records(records)
+    category_minutes = features[list(CATEGORY_FEATURES)].set_axis(addiction_categories(), axis=1)
+    classified = classify_addiction(category_minutes)
+    features["primary_addiction_type"] = classified["primary_addiction_type"].to_numpy()
+    features["flagged_categories"] = classified["flagged_categories"].to_numpy()
+    features["flagged_category_count"] = classified["flagged_category_count"].to_numpy()
+    features["max_threshold_ratio"] = classified["max_threshold_ratio"].to_numpy()
+    return features

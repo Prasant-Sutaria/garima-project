@@ -13,7 +13,7 @@ from typing import Any
 
 import pandas as pd
 
-from model_component.hourly_synthetic import SyntheticHourlyDataset, tag_dataset
+from model_component.synthetic import SyntheticHourlyDataset, tag_dataset
 
 DAILY_USAGE_SQL = """
 SELECT DENSE_RANK() OVER (ORDER BY s.registration_id) AS participant_index,
@@ -40,13 +40,13 @@ def load_real_daily_usage(connection: Any) -> pd.DataFrame:
 
 
 SYNTHETIC_PARTICIPANTS_SQL = """
-SELECT synthetic_id, profession, age_band, addiction_level
+SELECT synthetic_id, enrollment_date
 FROM synthetic.participants
 ORDER BY synthetic_id
 """
 
 SYNTHETIC_HOURLY_SQL = """
-SELECT synthetic_id, usage_date, hour, screen_minutes, unlock_count
+SELECT synthetic_id, usage_date, hour, category, screen_minutes
 FROM synthetic.hourly_usage
 ORDER BY synthetic_id, usage_date, hour
 """

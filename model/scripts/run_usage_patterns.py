@@ -1,7 +1,7 @@
 """Run the usage-pattern job and write the dashboard.
 
 - Real daily patterns: read-only from Postgres (`usage_snapshots`).
-- Time-of-day patterns by profession: synthetic hourly rows from the Postgres `synthetic`
+- Time-of-day patterns by addiction type: synthetic hourly rows from the Postgres `synthetic`
   schema (default) or from the committed CSVs with --synthetic-csv.
 Real and synthetic rows are never mixed.
 """
@@ -17,7 +17,7 @@ from typing import Any
 from model_component import FEATURE_VERSION, MODEL_VERSION, PATTERN_VERSION
 from model_component.daily_patterns import train_daily_pattern_model
 from model_component.dashboard import write_outputs
-from model_component.hourly_synthetic import read_csv
+from model_component.synthetic import read_csv
 from model_component.postgres_source import (
     connect_from_env,
     load_real_daily_usage,
@@ -62,9 +62,7 @@ def main(argv: list[str] | None = None) -> int:
         if connection is not None:
             connection.close()
 
-    time_of_day_result = learn_time_of_day_patterns(
-        synthetic.hourly_usage, synthetic.participants, seed=args.seed
-    )
+    time_of_day_result = learn_time_of_day_patterns(synthetic.hourly_usage)
     time_of_day_result["data_origin"] = synthetic_origin
 
     manifest = {

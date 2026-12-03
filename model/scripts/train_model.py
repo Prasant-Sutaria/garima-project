@@ -5,11 +5,9 @@ from pathlib import Path
 
 import pandas as pd
 
+from model_component.synthetic import generate_synthetic
 from model_component.features import build_feature_table
-from model_component.synthetic import (
-    add_synthetic_questionnaire_label,
-    generate_daily_usage,
-)
+from model_component.synthetic import add_synthetic_questionnaire_label
 from model_component.training import run_sensitivity, train_and_evaluate
 
 
@@ -34,7 +32,7 @@ def main() -> None:
     if args.input:
         daily_usage = pd.read_csv(args.input)
     else:
-        daily_usage = generate_daily_usage(
+        daily_usage = generate_synthetic(
             args.participants, args.days_per_period, args.seed
         ).daily_usage
     feature_rows = build_feature_table(daily_usage)

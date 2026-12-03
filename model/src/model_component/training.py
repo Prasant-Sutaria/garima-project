@@ -16,16 +16,14 @@ from sklearn.linear_model import LogisticRegression
 from sklearn.metrics import average_precision_score, brier_score_loss
 from sklearn.model_selection import GridSearchCV, GroupKFold
 from sklearn.pipeline import Pipeline
-from sklearn.preprocessing import OneHotEncoder
 
 from model_component import FEATURE_VERSION, MODEL_VERSION
 from model_component.features import (
-    CATEGORICAL_FEATURES,
     DRIVER_LABELS,
     FEATURE_COLUMNS,
     FORBIDDEN_COLUMNS,
-    NUMERIC_FEATURES,
 )
+from model_component.synthetic import add_synthetic_questionnaire_label
 
 SOURCE = "synthetic"
 LABEL_COLUMN = "synthetic_risk_label"
@@ -57,14 +55,7 @@ def _validate_training_rows(rows: pd.DataFrame) -> None:
 
 def _pipeline(model_name: str, seed: int) -> Pipeline:
     preprocessor = ColumnTransformer(
-        transformers=[
-            ("numeric", "passthrough", list(NUMERIC_FEATURES)),
-            (
-                "categorical",
-                OneHotEncoder(handle_unknown="ignore"),
-                list(CATEGORICAL_FEATURES),
-            ),
-        ],
+        transformers=[("numeric", "passthrough", list(FEATURE_COLUMNS))],
         remainder="drop",
     )
     if model_name == "logistic_regression":
@@ -230,11 +221,11 @@ def _reliability(
     return reliability
 
 
-def _age_band_metrics(rows: pd.DataFrame, probabilities: np.ndarray) -> dict[str, Any]:
+def _primary_type_metrics(rows: pd.DataFrame, probabilities: np.ndarray) -> dict[str, Any]:
     results: dict[str, Any] = {}
-    for age_band in sorted(rows["age_band"].unique()):
-        mask = rows["age_band"].to_numpy() == age_band
-        results[str(age_band)] = {
+    for addiction_type in sorted(rows["primary_addiction_type"].unique()):
+        mask = rows["primary_addiction_type"].to_numpy() == addiction_type
+        results[str(addiction_type)] = {
             "participants": int(rows.loc[mask, "synthetic_id"].nunique()),
             "rows": int(mask.sum()),
             **_metrics(rows.loc[mask, LABEL_COLUMN], probabilities[mask]),
@@ -245,7 +236,7 @@ def _age_band_metrics(rows: pd.DataFrame, probabilities: np.ndarray) -> dict[str
 def _raw_feature_name(encoded_name: str) -> str:
     name = encoded_name.split("__", maxsplit=1)[-1]
     for feature in sorted(FEATURE_COLUMNS, key=len, reverse=True):
-        if name == feature or name.startswith(f"{feature}_"):
+        if name == feature:
             return feature
     raise ValueError(f"could not map encoded feature to source field: {encoded_name}")
 
@@ -253,13 +244,12 @@ def _raw_feature_name(encoded_name: str) -> str:
 def _top_drivers(model: Pipeline, rows: pd.DataFrame) -> list[list[dict[str, Any]]]:
     preprocessor = model.named_steps["preprocessor"]
     classifier = model.named_steps["classifier"]
-    encoded = preprocessor.transform(rows.loc[:, FEATURE_COLUMNS])
+    encoded = np.asarray(preprocessor.transform(rows.loc[:, FEATURE_COLUMNS]), dtype=float)
     encoded_names = preprocessor.get_feature_names_out()
     if isinstance(classifier, LGBMClassifier):
         contributions = classifier.booster_.predict(encoded, pred_contrib=True)[:, :-1]
     elif isinstance(classifier, LogisticRegression):
-        coefficients = classifier.coef_[0]
-        contributions = encoded.multiply(coefficients).toarray()
+        contributions = encoded * classifier.coef_[0]
     else:
         raise ValueError("contributions are not implemented for this estimator")
 
@@ -318,7 +308,8 @@ def train_and_evaluate(
     output_dir.mkdir(parents=True, exist_ok=True)
     model_reports: dict[str, Any] = {}
     scored_holdout = holdout_rows.loc[
-        :, ["source", "synthetic_id", "period", "period_end", LABEL_COLUMN]
+        :,
+        ["source", "synthetic_id", "period", "period_end", "primary_addiction_type", LABEL_COLUMN],
     ].copy()
 
     for model_offset, model_name in enumerate(("logistic_regression", "lightgbm")):
@@ -347,7 +338,7 @@ def train_and_evaluate(
             "best_parameters": best_parameters,
             "time_holdout": {
                 **_metrics(holdout_rows[LABEL_COLUMN], probabilities),
-                "age_band": _age_band_metrics(holdout_rows, probabilities),
+                "primary_addiction_type": _primary_type_metrics(holdout_rows, probabilities),
                 "reliability": _reliability(holdout_rows[LABEL_COLUMN], probabilities),
             },
             "artifact": model_path.name,
@@ -382,10 +373,9 @@ def train_and_evaluate(
         "synthetic_effect_scale": sorted(
             float(value) for value in feature_rows["synthetic_effect_scale"].unique()
         ),
-        "gender_used_as_feature": False,
-        "gender_subgroup_metrics": {
-            "status": "not_available",
-            "reason": "Synthetic gender categories are not defined and gender is not generated.",
+        "age_and_gender_used_as_features": False,
+        "subgroup_metrics": {
+            "primary_addiction_type": "reported in each model's time_holdout section",
         },
         "models": model_reports,
     }
@@ -406,8 +396,6 @@ def run_sensitivity(
     results: dict[str, Any] = {"source": SOURCE, "effect_scale": {}}
     for label, scale in (("weaker", 0.7), ("nominal", 1.0), ("stronger", 1.3)):
         features = build_features(daily_usage)
-        from model_component.synthetic import add_synthetic_questionnaire_label
-
         labeled = add_synthetic_questionnaire_label(features, effect_scale=scale, seed=seed)
         run_dir = output_dir / label
         report = train_and_evaluate(labeled, run_dir, seed=seed)

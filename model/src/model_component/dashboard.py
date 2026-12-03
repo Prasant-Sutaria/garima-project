@@ -23,6 +23,8 @@ _PAGE = """<!doctype html>
   .note { color: #555; font-size: .9rem; }
   .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 1.5rem; }
   .card { border: 1px solid #e3e3e3; border-radius: 8px; padding: 1rem; }
+  .hourly { grid-column: 1 / -1; overflow-x: auto; min-width: 0; }
+  .hourly-plot { min-width: 760px; height: 380px; }
   table { border-collapse: collapse; width: 100%; font-size: .9rem; }
   th, td { border-bottom: 1px solid #eee; padding: .35rem .5rem; text-align: left; }
   @media (max-width: 800px) { .grid { grid-template-columns: 1fr; } }
@@ -45,46 +47,22 @@ _PAGE = """<!doctype html>
 </div>
 </div>
 
-<h2>Time-of-day pattern by profession</h2>
-<div class="banner">Synthetic hourly data for students, working professionals and homemakers. The real snapshots store only daily totals, so no real time-of-day pattern is shown here.</div>
+<h2>Time of day and addiction type</h2>
+<div class="banner">Synthetic data only. Addiction types come from daily minutes in eight app categories (gaming, binge watching, gambling, stock market, e-shopping, doom scrolling, social media, online dating). The real snapshots store only daily totals, so no real time-of-day pattern is shown here.</div>
+<p class="note">The four dayparts are morning 06-11, afternoon 12-16, evening 17-20 and night 21-05. Night spans 9 hours and the others span 4 to 6, so compare the hourly heatmaps when judging intensity.</p>
 <div id="tod-status"></div>
+<div id="tod-body">
+<p class="note">The hourly chart shows each app category's usage across all participants, not total phone usage for an addiction-type group. Hours are local time; stock-market activity follows weekday Indian market hours (09:15-15:30), with limited after-hours and weekend checking.</p>
 <div class="grid">
-  <div class="card"><canvas id="weekdayHourlyChart"></canvas></div>
-  <div class="card"><canvas id="weekendHourlyChart"></canvas></div>
-  <div class="card"><canvas id="daypartChart"></canvas></div>
-  <div class="card"><canvas id="dailyHoursChart"></canvas></div>
+  <div class="card hourly"><div class="hourly-plot"><canvas id="hourlyTypeChart"></canvas></div></div>
+  <div class="card"><canvas id="daypartTypeChart"></canvas></div>
+  <div class="card"><canvas id="categoryTypeChart"></canvas></div>
+  <div class="card"><table id="typeTable"></table></div>
 </div>
-<div class="card" style="margin-top:1rem"><table id="professionTable"></table></div>
-
-<h3>Can hourly rhythm alone tell the professions apart?</h3>
-<div id="classifier-status"></div>
-<div class="grid">
-  <div class="card"><table id="confusionTable"></table></div>
-  <div class="card"><table id="distinguishingTable"></table></div>
-</div>
-
-<h3>Groups found without using profession (clustering)</h3>
-<div id="cluster-status"></div>
-<div class="grid">
-  <div class="card"><canvas id="clusterChart"></canvas></div>
-  <div class="card"><table id="clusterTable"></table></div>
-</div>
-
-<h2>Usage by addiction level</h2>
-<div class="banner">Each synthetic participant carries a generated addiction-level tag: pre, mild or high. The tag is a demo label set by the data generator, not a measurement, diagnosis or clinical score.</div>
-<div id="addiction-status"></div>
-<div id="addiction-body">
-<div class="grid">
-  <div class="card"><canvas id="addictionHourlyChart"></canvas></div>
-  <div class="card"><canvas id="addictionDaypartChart"></canvas></div>
-  <div class="card"><canvas id="addictionVolumeChart"></canvas></div>
-  <div class="card"><table id="professionAddictionTable"></table></div>
-</div>
-<div class="card" style="margin-top:1rem"><table id="addictionTable"></table></div>
 </div>
 
 <h2>Heat maps: where usage is concentrated</h2>
-<p class="note">Darker cells mean more screen time. Hourly maps show average minutes of screen time in that hour per participant-day; "suppressed" rows have fewer than 5 participants.</p>
+<p class="note">Darker cells mean more screen time. Values are minutes per participant-day; "suppressed" rows have fewer than 5 participants.</p>
 <div id="heatmaps"></div>
 
 <script type="application/json" id="pattern-data">__DATA_JSON__</script>
@@ -92,15 +70,20 @@ _PAGE = """<!doctype html>
 <script>
 (function () {
   const data = JSON.parse(document.getElementById("pattern-data").textContent);
-  const palette = ["#2f6fdb", "#e0703a", "#2ca58d", "#9b59b6", "#c0392b", "#7f8c8d"];
+  const palette = ["#2f6fdb", "#e0703a", "#2ca58d", "#9b59b6", "#c0392b", "#7f8c8d", "#f0a020", "#16a085", "#8e44ad", "#34495e"];
+  const typeNames = {
+    gaming: "Gaming", binge_watching: "Binge watching", gambling: "Gambling", stock_market: "Stock market",
+    e_shopping: "E-shopping", doom_scrolling: "Doom scrolling", social_media: "Social media",
+    online_dating: "Online dating", none: "No type flagged"
+  };
+  const categoryNames = Object.assign({ other: "Other apps" }, typeNames);
+  const partNames = { morning: "Morning 06-11", afternoon: "Afternoon 12-16", evening: "Evening 17-20", night: "Night 21-05" };
+  const hourLabels = Array.from({ length: 24 }, function (_, h) { return String(h).padStart(2, "0") + ":00"; });
 
   function text(parent, value) {
     const node = document.createElement("div");
     node.textContent = value;
     parent.appendChild(node);
-  }
-  function fmt(value, digits) {
-    return value === null || value === undefined ? "suppressed (n<5)" : Number(value).toFixed(digits);
   }
   function table(target, header, rows) {
     target.textContent = "";
@@ -113,6 +96,9 @@ _PAGE = """<!doctype html>
       target.appendChild(tr);
     });
   }
+  function pct(v) { return (v * 100).toFixed(1) + "%"; }
+  function hh(h) { return h === null || h === undefined ? "-" : String(h).padStart(2, "0") + ":00"; }
+  function nameOf(key, map) { return map[key] || key; }
 
   const real = data.real;
   if (real.status !== "ok") {
@@ -138,161 +124,64 @@ _PAGE = """<!doctype html>
   }
 
   const tod = data.time_of_day;
-  const names = { student: "Student", working_professional: "Working professional", homemaker: "Homemaker" };
-  const partNames = { morning: "Morning 06-11", afternoon: "Afternoon 12-16", evening: "Evening 17-20", night: "Night 21-23", late_night: "Late night 00-05" };
-  const hourLabels = Array.from({ length: 24 }, function (_, h) { return String(h).padStart(2, "0") + ":00"; });
-  function pct(v) { return (v * 100).toFixed(1) + "%"; }
-  function hh(h) { return h === null ? "suppressed" : String(h).padStart(2, "0") + ":00"; }
-  function label(p) { return names[p] || p; }
+  const types = tod.by_primary_addiction_type || {};
+  const visible = Object.keys(types).filter(function (k) { return !types[k].suppressed; });
+  const dayparts = Object.keys(tod.dayparts || {});
+  const categories = visible.length ? Object.keys(types[visible[0]].category_minutes_per_day) : [];
 
-  const shares = tod.overall_daypart_shares;
   text(document.getElementById("tod-status"), "Source: synthetic (" + tod.data_origin + "). " + tod.participants +
-    " participants, " + tod.date_range[0] + " to " + tod.date_range[1] + ". Night plus late-night share of all screen time: " +
-    pct(shares.night + shares.late_night) + ".");
+    " participants, " + tod.date_range[0] + " to " + tod.date_range[1] + ".");
 
-  const professions = (tod.professions || []).filter(function (p) { return p.weekday_hourly_share; });
-  function rhythmChart(id, key, title) {
-    new Chart(document.getElementById(id), {
+  if (!visible.length) {
+    document.getElementById("tod-body").hidden = true;
+  } else {
+    const categoryHours = tod.overall.category_hourly_minutes_per_day;
+    const hourlyShare = function (minutes) {
+      const total = minutes.reduce(function (a, b) { return a + b; }, 0);
+      return minutes.map(function (v) { return total > 0 ? v / total * 100 : 0; });
+    };
+    new Chart(document.getElementById("hourlyTypeChart"), {
       type: "line",
       data: {
         labels: hourLabels,
-        datasets: professions.map(function (p, i) {
-          return { label: label(p.profession) + " (n=" + p.participants + ")", data: p[key].map(function (v) { return v * 100; }), borderColor: palette[i % palette.length], backgroundColor: palette[i % palette.length], pointRadius: 0, tension: 0.3 };
+        datasets: Object.keys(categoryHours).filter(function (k) { return k !== "other"; }).map(function (k, i) {
+          return { label: nameOf(k, categoryNames), data: hourlyShare(categoryHours[k]), borderColor: palette[i % palette.length], backgroundColor: palette[i % palette.length], pointRadius: 0, tension: 0.3 };
         })
       },
-      options: { plugins: { title: { display: true, text: title } }, scales: { y: { title: { display: true, text: "% of day's screen time" } } } }
+      options: { maintainAspectRatio: false, plugins: { title: { display: true, text: "Share of screen time by hour, per app category (%)" } }, scales: { x: { ticks: { autoSkip: false, maxRotation: 0, font: { size: 10 } }, title: { display: true, text: "Hour (local time)" } }, y: { title: { display: true, text: "% of category's screen time" } } } }
+    });
+    new Chart(document.getElementById("daypartTypeChart"), {
+      type: "bar",
+      data: {
+        labels: visible.map(function (k) { return nameOf(k, typeNames); }),
+        datasets: dayparts.map(function (part, i) {
+          return { label: nameOf(part, partNames), data: visible.map(function (k) { return types[k].daypart_shares[part] * 100; }), backgroundColor: palette[i % palette.length] };
+        })
+      },
+      options: { indexAxis: "y", plugins: { title: { display: true, text: "Daypart share by addiction type (%)" } }, scales: { x: { stacked: true, max: 100 }, y: { stacked: true } } }
+    });
+    new Chart(document.getElementById("categoryTypeChart"), {
+      type: "bar",
+      data: {
+        labels: visible.map(function (k) { return nameOf(k, typeNames); }),
+        datasets: categories.map(function (cat, i) {
+          return { label: nameOf(cat, categoryNames), data: visible.map(function (k) { return types[k].category_minutes_per_day[cat]; }), backgroundColor: palette[i % palette.length] };
+        })
+      },
+      options: { indexAxis: "y", plugins: { title: { display: true, text: "Minutes per day by app category, per addiction type" } }, scales: { x: { stacked: true, title: { display: true, text: "minutes per day" } }, y: { stacked: true } } }
     });
   }
-  rhythmChart("weekdayHourlyChart", "weekday_hourly_share", "Weekday: share of screen time by hour");
-  rhythmChart("weekendHourlyChart", "weekend_hourly_share", "Weekend: share of screen time by hour");
 
-  const parts = Object.keys(tod.dayparts);
-  new Chart(document.getElementById("daypartChart"), {
-    type: "bar",
-    data: {
-      labels: professions.map(function (p) { return label(p.profession); }),
-      datasets: parts.map(function (part, i) {
-        return { label: partNames[part] || part, data: professions.map(function (p) { return p.daypart_shares[part] * 100; }), backgroundColor: palette[i % palette.length] };
-      })
-    },
-    options: { indexAxis: "y", plugins: { title: { display: true, text: "Daypart share by profession (%)" } }, scales: { x: { stacked: true, max: 100 }, y: { stacked: true } } }
-  });
-  new Chart(document.getElementById("dailyHoursChart"), {
-    type: "bar",
-    data: {
-      labels: professions.map(function (p) { return label(p.profession); }),
-      datasets: ["weekday", "weekend"].map(function (dayType, i) {
-        return { label: dayType === "weekday" ? "Weekday" : "Weekend", data: professions.map(function (p) { return p.mean_daily_hours[dayType]; }), backgroundColor: palette[i] };
-      })
-    },
-    options: { plugins: { title: { display: true, text: "Average daily screen time (hours)" } } }
-  });
-  table(document.getElementById("professionTable"),
-    ["Profession", "Participants", "Weekday peak", "Weekend peak", "Night share", "Late-night share", "Weekday h/day", "Weekend h/day"],
-    (tod.professions || []).map(function (p) {
-      const ok = p.daypart_shares !== null;
-      return [label(p.profession), p.participants, hh(p.peak_hour_weekday), hh(p.peak_hour_weekend),
-        ok ? pct(p.daypart_shares.night) : "suppressed", ok ? pct(p.daypart_shares.late_night) : "suppressed",
-        ok ? p.mean_daily_hours.weekday.toFixed(2) : "suppressed", ok ? p.mean_daily_hours.weekend.toFixed(2) : "suppressed"];
+  table(document.getElementById("typeTable"),
+    ["Addiction type", "Participants", "Mean h/day", "Peak daypart", "Peak hour", "Top category"],
+    Object.keys(types).map(function (k) {
+      const p = types[k];
+      if (p.suppressed) { return [nameOf(k, typeNames), p.participants, "suppressed", "-", "-", "-"]; }
+      const cats = p.category_minutes_per_day;
+      const top = Object.keys(cats).reduce(function (a, b) { return cats[b] > cats[a] ? b : a; });
+      return [nameOf(k, typeNames), p.participants, p.mean_daily_hours.toFixed(2), nameOf(p.peak_daypart, partNames), hh(p.peak_hour), nameOf(top, categoryNames)];
     }));
 
-  const clf = tod.profession_classifier;
-  if (clf && clf.status === "ok") {
-    text(document.getElementById("classifier-status"), clf.type + ", " + clf.validation + ". Balanced accuracy " +
-      pct(clf.balanced_accuracy) + " against " + pct(clf.majority_baseline_accuracy) + " for always guessing the largest group.");
-    table(document.getElementById("confusionTable"), ["Actual (rows) / predicted (columns)"].concat(clf.classes.map(label)),
-      clf.confusion_matrix.map(function (row, i) { return [label(clf.classes[i])].concat(row); }));
-    table(document.getElementById("distinguishingTable"), ["Profession", "Hours that most point to it"],
-      Object.keys(clf.most_distinguishing_hours).map(function (p) { return [label(p), clf.most_distinguishing_hours[p].join(", ")]; }));
-  } else {
-    text(document.getElementById("classifier-status"), "Classifier not run (profession labels unavailable).");
-  }
-
-  const clusters = tod.clusters.filter(function (c) { return c.weekday_hourly_share; });
-  text(document.getElementById("cluster-status"), "KMeans on 48 hourly shares (weekday and weekend). " + tod.chosen_clusters +
-    " groups chosen by silhouette score " + tod.silhouette_score.toFixed(3) +
-    (tod.profession_recovery_adjusted_rand !== undefined ? "; agreement with profession (adjusted Rand) " + tod.profession_recovery_adjusted_rand.toFixed(3) : "") + ".");
-  new Chart(document.getElementById("clusterChart"), {
-    type: "line",
-    data: {
-      labels: hourLabels,
-      datasets: clusters.map(function (c, i) {
-        const combined = c.weekday_hourly_share.map(function (v, h) { return (5 * v + 2 * c.weekend_hourly_share[h]) / 7 * 100; });
-        return { label: c.label + " (n=" + c.participants + ")", data: combined, borderColor: palette[i % palette.length], backgroundColor: palette[i % palette.length], pointRadius: 0, tension: 0.3 };
-      })
-    },
-    options: { plugins: { title: { display: true, text: "Learned groups: share of screen time by hour (%)" } } }
-  });
-  const levelNames = { pre: "Pre", mild: "Mild", high: "High" };
-  const levelColours = { pre: "#2ca58d", mild: "#f0a020", high: "#c0392b" };
-  function levelLabel(l) { return levelNames[l] || l; }
-  function mixText(mix, labeller) {
-    return mix ? Object.keys(mix).map(function (k) { return labeller(k) + " " + mix[k]; }).join(", ") : "-";
-  }
-  table(document.getElementById("clusterTable"), ["Group", "Participants", "Peak", "Night + late night", "Profession mix", "Addiction mix"], tod.clusters.map(function (c) {
-    return [c.label, c.participants, hh(c.peak_hour), c.daypart_shares ? pct(c.daypart_shares.night + c.daypart_shares.late_night) : "suppressed",
-      mixText(c.profession_mix, label), mixText(c.addiction_mix, levelLabel)];
-  }));
-
-  const levels = tod.addiction_levels || [];
-  const visibleLevels = levels.filter(function (l) { return l.weekday_hourly_share; });
-  if (!levels.length) {
-    document.getElementById("addiction-body").hidden = true;
-    text(document.getElementById("addiction-status"), "No addiction-level tags in the synthetic data.");
-  } else {
-    text(document.getElementById("addiction-status"), levels.map(function (l) {
-      return levelLabel(l.addiction_level) + ": " + l.participants;
-    }).join(", ") + " participants.");
-    new Chart(document.getElementById("addictionHourlyChart"), {
-      type: "line",
-      data: {
-        labels: hourLabels,
-        datasets: visibleLevels.map(function (l) {
-          const combined = l.weekday_hourly_share.map(function (v, h) { return (5 * v + 2 * l.weekend_hourly_share[h]) / 7 * 100; });
-          return { label: levelLabel(l.addiction_level) + " (n=" + l.participants + ")", data: combined, borderColor: levelColours[l.addiction_level], backgroundColor: levelColours[l.addiction_level], pointRadius: 0, tension: 0.3 };
-        })
-      },
-      options: { plugins: { title: { display: true, text: "Share of screen time by hour, by addiction level (%)" } } }
-    });
-    new Chart(document.getElementById("addictionDaypartChart"), {
-      type: "bar",
-      data: {
-        labels: visibleLevels.map(function (l) { return levelLabel(l.addiction_level); }),
-        datasets: parts.map(function (part, i) {
-          return { label: partNames[part] || part, data: visibleLevels.map(function (l) { return l.daypart_shares[part] * 100; }), backgroundColor: palette[i % palette.length] };
-        })
-      },
-      options: { indexAxis: "y", plugins: { title: { display: true, text: "Daypart share by addiction level (%)" } }, scales: { x: { stacked: true, max: 100 }, y: { stacked: true } } }
-    });
-    function weeklyMean(values) { return (5 * values.weekday + 2 * values.weekend) / 7; }
-    new Chart(document.getElementById("addictionVolumeChart"), {
-      type: "bar",
-      data: {
-        labels: visibleLevels.map(function (l) { return levelLabel(l.addiction_level); }),
-        datasets: [
-          { label: "Screen time (h/day)", data: visibleLevels.map(function (l) { return weeklyMean(l.mean_daily_hours); }), backgroundColor: palette[0], yAxisID: "hours" },
-          { label: "Unlocks per day", data: visibleLevels.map(function (l) { return weeklyMean(l.mean_daily_unlocks); }), backgroundColor: palette[1], yAxisID: "unlocks" }
-        ]
-      },
-      options: { plugins: { title: { display: true, text: "Daily volume by addiction level" } },
-        scales: { hours: { position: "left", title: { display: true, text: "hours" } }, unlocks: { position: "right", grid: { drawOnChartArea: false }, title: { display: true, text: "unlocks" } } } }
-    });
-    const crosstab = tod.profession_by_addiction_level || {};
-    const levelKeys = levels.map(function (l) { return l.addiction_level; });
-    table(document.getElementById("professionAddictionTable"), ["Profession"].concat(levelKeys.map(levelLabel)),
-      Object.keys(crosstab).map(function (p) { return [label(p)].concat(levelKeys.map(function (k) { return crosstab[p][k]; })); }));
-    table(document.getElementById("addictionTable"),
-      ["Addiction level", "Participants", "Weekday peak", "Weekend peak", "Night + late-night share", "Weekday h/day", "Weekend h/day", "Unlocks/day"],
-      levels.map(function (l) {
-        const ok = l.daypart_shares !== null;
-        return [levelLabel(l.addiction_level), l.participants, hh(l.peak_hour_weekday), hh(l.peak_hour_weekend),
-          ok ? pct(l.daypart_shares.night + l.daypart_shares.late_night) : "suppressed",
-          ok ? l.mean_daily_hours.weekday.toFixed(2) : "suppressed", ok ? l.mean_daily_hours.weekend.toFixed(2) : "suppressed",
-          ok ? weeklyMean(l.mean_daily_unlocks).toFixed(0) : "suppressed"];
-      }));
-  }
-
-  const ageNames = { "18-24": "Age 18-24", "25-34": "Age 25-34", "35-44": "Age 35-44", "45+": "Age 45+" };
   function heatColour(value, max) {
     const t = max > 0 ? Math.min(value / max, 1) : 0;
     const light = 96 - t * 62;
@@ -321,7 +210,7 @@ _PAGE = """<!doctype html>
       spec.columns.forEach(function (c, j) {
         const td = document.createElement("td");
         const value = values ? values[j] : null;
-        if (value === null) {
+        if (value === null || value === undefined) {
           td.textContent = "-";
           td.title = "suppressed (n<5)";
         } else {
@@ -337,14 +226,23 @@ _PAGE = """<!doctype html>
     wrapper.appendChild(grid);
     document.getElementById("heatmaps").appendChild(wrapper);
   }
-  const heat = tod.heatmaps || {};
   const hourColumn = function (h) { return String(h).padStart(2, "0"); };
-  const identity = function (v) { return v; };
-  if (heat.hour_by_weekday) heatmap(heat.hour_by_weekday, "Hour of day by day of week", identity, hourColumn, 0);
-  if (heat.hour_by_profession) heatmap(heat.hour_by_profession, "Hour of day by profession", label, hourColumn, 0);
-  if (heat.hour_by_addiction_level) heatmap(heat.hour_by_addiction_level, "Hour of day by addiction level", levelLabel, hourColumn, 0);
-  if (heat.hour_by_age_band) heatmap(heat.hour_by_age_band, "Hour of day by age band", function (a) { return ageNames[a] || a; }, hourColumn, 0);
-  if (heat.profession_by_addiction_level) heatmap(heat.profession_by_addiction_level, "Profession by addiction level: average daily screen time", label, levelLabel, 2);
+  const heat = tod.heatmap_hour_by_addiction_type;
+  if (heat) {
+    heatmap({ rows: heat.rows, columns: heat.columns, values: heat.values, unit: heat.unit }, "Hour of day by addiction type",
+      function (k) { return nameOf(k, typeNames); }, hourColumn, 1);
+  }
+  const overall = tod.overall;
+  if (overall && !overall.suppressed) {
+    const cdp = overall.category_daypart_minutes_per_day;
+    heatmap({
+      rows: categories,
+      columns: dayparts,
+      values: categories.map(function (cat) { return dayparts.map(function (part) { return cdp[cat][part]; }); }),
+      unit: "minutes per participant-day"
+    }, "App category by daypart, all participants",
+      function (cat) { return nameOf(cat, categoryNames); }, function (part) { return nameOf(part, partNames); }, 1);
+  }
 })();
 </script>
 </body>
